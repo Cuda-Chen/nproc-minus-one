@@ -1,0 +1,62 @@
+# nproc-minus-one
+
+An Agent Skill that instructs AI coding agents to always run GNU Make (`make`, `gmake`, `mingw32-make`, `make.exe`) with `max(1, nproc - 1)` parallel jobs—e.g. `make -j7` on an 8-core machine—to keep builds fast without starving or crashing the host.
+
+## What It Enforces
+
+- **Bare `make`** → adds `-j<J>` where `J = max(1, N - 1)`.
+- **Unlimited `-j` / `--jobs`** or **over-provisioned `-jK` (`K >= N`)** → caps to `-j<J>`.
+- **Explicit lower `-jK` (`1 <= K <= N - 1`)** (e.g. `make -j1` for debugging or race-prone Makefiles) → preserved as-is.
+- **Single-core hosts (`N = 1`)** → clamps to `-j1` (never invalid `-j0`).
+- **Non-GNU Make** (e.g. Microsoft `nmake`) → left untouched.
+
+## Supported Platforms
+
+Zero helper scripts or external runtimes—uses OS-native commands directly:
+
+| Platform / Shell | Command |
+| :--- | :--- |
+| **Linux** (`sh` / `bash` / `zsh`, GNU & BusyBox) | `n=$(nproc); make -j$((n > 1 ? n - 1 : 1)) <targets>` |
+| **macOS** (`zsh` / `bash` / `sh`) | `n=$(sysctl -n hw.ncpu); make -j$((n > 1 ? n - 1 : 1)) <targets>` |
+| **Windows — PowerShell** (`pwsh` / WinPS 5.1) | `$j = [Math]::Max(1, [Environment]::ProcessorCount - 1); make -j$j <targets>` |
+| **Windows — CMD** (`cmd.exe`) | `cmd /v:on /c "set /a J=%NUMBER_OF_PROCESSORS%-1 >nul & (if !J! LSS 1 set J=1) & make -j!J! <targets>"` |
+| **Windows — Git Bash / MSYS2 / Cygwin / WSL** | `n=$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-2}"); make -j$((n > 1 ? n - 1 : 1)) <targets>` |
+
+## Installation
+
+Install with [`npx skills`](https://skills.sh/):
+
+```sh
+npx skills add Cuda-Chen/nproc-minus-one
+```
+
+Or copy/symlink `skills/nproc-minus-one` into your agent's skills directory:
+
+- **Project-local (cross-agent):** `.agents/skills/nproc-minus-one`
+- **Antigravity (global — App, CLI, & IDE):** `~/.gemini/config/skills/nproc-minus-one` (Antigravity CLI also reads `~/.gemini/skills/nproc-minus-one`)
+- **Claude Code (global):** `~/.claude/skills/nproc-minus-one`
+
+Or register the `skills/` directory in Antigravity without copying or symlinking via `skills.json`:
+
+- **Project-local (`.agents/skills.json`):**
+  ```json
+  {
+    "entries": [
+      { "path": "skills" }
+    ]
+  }
+  ```
+- **Global (`~/.gemini/config/skills.json`):**
+  ```json
+  {
+    "entries": [
+      { "path": "/path/to/nproc-minus-one/skills" }
+    ]
+  }
+  ```
+
+In an active Antigravity CLI session, run `/skills reload` (or start a new session) to register `/nproc-minus-one`. Once loaded, you can invoke `/nproc-minus-one` explicitly (or `$nproc-minus-one` in Codex) or let the agent apply it automatically when running GNU Make.
+
+## CI Verification
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) validates `SKILL.md` frontmatter and executes the documented job-count, 1-CPU clamp, and GNU Make commands on `ubuntu-latest`, `macos-latest`, and `windows-latest` (PowerShell, CMD, and Git Bash). Use **Run workflow** (`workflow_dispatch`) to target `all`, `linux`, `macos`, or `windows`.

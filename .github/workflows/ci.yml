@@ -1,0 +1,274 @@
+name: Verify nproc-minus-one skill
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "Target OS to verify"
+        type: choice
+        default: all
+        options:
+          - all
+          - linux
+          - macos
+          - windows
+
+permissions:
+  contents: read
+
+jobs:
+  validate-skill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate SKILL.md structure and frontmatter
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          skill_dir = Path("skills/nproc-minus-one")
+          skill_md = skill_dir / "SKILL.md"
+          assert skill_md.is_file(), f"Missing {skill_md}"
+
+          text = skill_md.read_text(encoding="utf-8")
+          assert text.startswith("---\n"), "SKILL.md must start with YAML frontmatter"
+          parts = text.split("\n---\n", 1)
+          assert len(parts) == 2, "SKILL.md frontmatter is not closed"
+
+          meta = yaml.safe_load(parts[0][4:])
+          assert isinstance(meta, dict), "Frontmatter must be a YAML mapping"
+          assert meta.get("name") == skill_dir.name, (
+              f"Frontmatter name {meta.get('name')!r} != {skill_dir.name!r}"
+          )
+          desc = meta.get("description", "")
+          assert isinstance(desc, str) and desc.strip(), "description must be non-empty"
+          assert len(desc) <= 1024, f"description too long ({len(desc)} > 1024)"
+
+          body = parts[1]
+          for required in ("nproc", "sysctl -n hw.ncpu", "ProcessorCount", "NUMBER_OF_PROCESSORS"):
+              assert required in body, f"Missing expected OS snippet: {required}"
+
+          print(f"OK: {skill_md} (name={meta['name']}, description={len(desc)} chars)")
+          PY
+
+  verify-linux:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.os == 'all' || inputs.os == 'linux' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify POSIX sh job calculation and 1-CPU clamp
+        shell: sh
+        run: |
+          set -eu
+          EXPECTED=$(python3 -c 'import os; print(max(1, os.cpu_count() - 1))')
+          n=$(nproc)
+          ACTUAL=$((n > 1 ? n - 1 : 1))
+          echo "Linux sh: N=$n EXPECTED=$EXPECTED ACTUAL=$ACTUAL"
+          test "$ACTUAL" -eq "$EXPECTED"
+
+          CLAMPED=$(taskset -c 0 sh -c 'n=$(nproc); echo $((n > 1 ? n - 1 : 1))')
+          echo "Linux 1-CPU clamp (sh): $CLAMPED"
+          test "$CLAMPED" -eq 1
+
+      - name: Verify bash inline make execution and 1-CPU clamp
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cat <<'EOF' > "$tmp/Makefile"
+          .PHONY: all a b
+          all: a b
+          	@echo MAKEFLAGS=$(MAKEFLAGS)
+          a:
+          	@echo target-a
+          b:
+          	@echo target-b
+          EOF
+
+          EXPECTED=$(python3 -c 'import os; print(max(1, os.cpu_count() - 1))')
+          OUT=$(n=$(nproc); make -C "$tmp" -j$((n > 1 ? n - 1 : 1)) all)
+          echo "$OUT"
+          echo "$OUT" | grep -q "target-a"
+          echo "$OUT" | grep -q "target-b"
+          if [ "$EXPECTED" -gt 1 ]; then
+            echo "$OUT" | grep -q -- "-j"
+          fi
+
+          OUT1=$(taskset -c 0 bash -c 'n=$(nproc); make -C "$1" -j$((n > 1 ? n - 1 : 1)) all' _ "$tmp")
+          echo "$OUT1"
+          echo "$OUT1" | grep -q "target-a"
+          echo "$OUT1" | grep -q "target-b"
+
+  verify-macos:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.os == 'all' || inputs.os == 'macos' }}
+    runs-on: macos-latest
+    steps:
+      - name: Verify POSIX sh job calculation and 1-CPU clamp
+        shell: sh
+        run: |
+          set -eu
+          EXPECTED=$(python3 -c 'import os; print(max(1, os.cpu_count() - 1))')
+          n=$(sysctl -n hw.ncpu)
+          ACTUAL=$((n > 1 ? n - 1 : 1))
+          echo "macOS sh: N=$n EXPECTED=$EXPECTED ACTUAL=$ACTUAL"
+          test "$ACTUAL" -eq "$EXPECTED"
+
+          n=1
+          CLAMPED=$((n > 1 ? n - 1 : 1))
+          echo "macOS 1-CPU clamp (sh): $CLAMPED"
+          test "$CLAMPED" -eq 1
+
+      - name: Verify zsh inline make execution
+        shell: zsh
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cat <<'EOF' > "$tmp/Makefile"
+          .PHONY: all a b
+          all: a b
+          	@echo MAKEFLAGS=$(MAKEFLAGS)
+          a:
+          	@echo target-a
+          b:
+          	@echo target-b
+          EOF
+
+          EXPECTED=$(python3 -c 'import os; print(max(1, os.cpu_count() - 1))')
+          OUT=$(n=$(sysctl -n hw.ncpu); make -C "$tmp" -j$((n > 1 ? n - 1 : 1)) all)
+          echo "$OUT"
+          echo "$OUT" | grep -q "target-a"
+          echo "$OUT" | grep -q "target-b"
+          if [ "$EXPECTED" -gt 1 ]; then
+            echo "$OUT" | grep -q -- "-j"
+          fi
+
+  verify-windows:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.os == 'all' || inputs.os == 'windows' }}
+    runs-on: windows-latest
+    steps:
+      - name: Locate or install GNU Make
+        shell: pwsh
+        run: |
+          if (Get-Command make -ErrorAction SilentlyContinue) {
+            $makeBin = "make"
+          } elseif (Get-Command mingw32-make -ErrorAction SilentlyContinue) {
+            $makeBin = "mingw32-make"
+          } else {
+            choco install make -y --no-progress
+            $makeBin = "make"
+          }
+          "MAKE_BIN=$makeBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $makeBin --version
+
+      - name: Verify PowerShell job calculation, 1-CPU clamp, and make execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $expected = [int](python -c "import os; print(max(1, os.cpu_count() - 1))")
+          $j = [Math]::Max(1, [Environment]::ProcessorCount - 1)
+          Write-Host "Windows pwsh: N=$([Environment]::ProcessorCount) EXPECTED=$expected ACTUAL=$j"
+          if ($j -ne $expected) { throw "Mismatch: $j != $expected" }
+
+          $clamped = [Math]::Max(1, 1 - 1)
+          Write-Host "Windows pwsh 1-CPU clamp: $clamped"
+          if ($clamped -ne 1) { throw "Clamp failed: $clamped != 1" }
+
+          $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("nproc-pwsh-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          try {
+            $makefile = ".PHONY: all a b`nall: a b`n`t@echo MAKEFLAGS=`$(MAKEFLAGS)`na:`n`t@echo target-a`nb:`n`t@echo target-b`n"
+            [System.IO.File]::WriteAllText((Join-Path $tmp "Makefile"), $makefile)
+            Push-Location $tmp
+            try {
+              $j = [Math]::Max(1, [Environment]::ProcessorCount - 1)
+              $out = (& $env:MAKE_BIN -j$j all 2>&1 | Out-String)
+              if ($LASTEXITCODE -ne 0) { throw "Make failed ($LASTEXITCODE): $out" }
+            } finally {
+              Pop-Location
+            }
+            Write-Host $out
+            if ($out -notmatch "target-a" -or $out -notmatch "target-b") {
+              throw "Missing expected make target output"
+            }
+            if ($expected -gt 1 -and $out -notmatch "-j") {
+              throw "Expected -j in MAKEFLAGS output"
+            }
+          } finally {
+            Remove-Item -Recurse -Force $tmp
+          }
+
+      - name: Verify CMD job calculation, 1-CPU clamp, and make execution
+        shell: cmd
+        run: |
+          set TMPDIR=%TEMP%\nproc-cmd-%RANDOM%
+          mkdir "%TMPDIR%"
+
+          python -c "import os; print(max(1, os.cpu_count() - 1))" > "%TMPDIR%\expected.txt"
+          set /p EXPECTED=<"%TMPDIR%\expected.txt"
+
+          cmd /v:on /c "set /a J=%NUMBER_OF_PROCESSORS%-1 >nul & (if !J! LSS 1 set J=1) & echo !J!" > "%TMPDIR%\actual.txt"
+          set /p ACTUAL=<"%TMPDIR%\actual.txt"
+          echo Windows CMD: N=%NUMBER_OF_PROCESSORS% EXPECTED=%EXPECTED% ACTUAL=%ACTUAL%
+          if not "%ACTUAL%"=="%EXPECTED%" (rmdir /s /q "%TMPDIR%" & exit /b 1)
+
+          cmd /v:on /c "set /a J=1-1 >nul & (if !J! LSS 1 set J=1) & echo !J!" > "%TMPDIR%\clamped.txt"
+          set /p CLAMPED=<"%TMPDIR%\clamped.txt"
+          echo Windows CMD 1-CPU clamp: %CLAMPED%
+          if not "%CLAMPED%"=="1" (rmdir /s /q "%TMPDIR%" & exit /b 1)
+
+          python -c "import os, pathlib; pathlib.Path(os.environ['TMPDIR'], 'Makefile').write_text('.PHONY: all a b\nall: a b\n\t@echo MAKEFLAGS=$(MAKEFLAGS)\na:\n\t@echo target-a\nb:\n\t@echo target-b\n', encoding='utf-8')"
+          pushd "%TMPDIR%"
+          cmd /v:on /c "set /a J=%NUMBER_OF_PROCESSORS%-1 >nul & (if !J! LSS 1 set J=1) & %MAKE_BIN% -j!J! all" > out.txt 2>&1
+          set MAKE_RC=%ERRORLEVEL%
+          type out.txt
+          findstr /c:"target-a" out.txt >nul
+          set RC_A=%ERRORLEVEL%
+          findstr /c:"target-b" out.txt >nul
+          set RC_B=%ERRORLEVEL%
+          set RC_J=0
+          if %EXPECTED% GTR 1 (findstr /c:"-j" out.txt >nul || set RC_J=1)
+          popd
+          rmdir /s /q "%TMPDIR%"
+          if not "%MAKE_RC%"=="0" exit /b %MAKE_RC%
+          if not "%RC_A%"=="0" exit /b 1
+          if not "%RC_B%"=="0" exit /b 1
+          if not "%RC_J%"=="0" exit /b 1
+
+      - name: Verify Git Bash job calculation, 1-CPU clamp, and make execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED=$(python -c 'import os; print(max(1, os.cpu_count() - 1))' | tr -d '\r')
+          n=$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-2}")
+          ACTUAL=$((n > 1 ? n - 1 : 1))
+          echo "Windows Git Bash: N=$n EXPECTED=$EXPECTED ACTUAL=$ACTUAL"
+          test "$ACTUAL" -eq "$EXPECTED"
+
+          n=1
+          CLAMPED=$((n > 1 ? n - 1 : 1))
+          echo "Windows Git Bash 1-CPU clamp: $CLAMPED"
+          test "$CLAMPED" -eq 1
+
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cat <<'EOF' > "$tmp/Makefile"
+          .PHONY: all a b
+          all: a b
+          	@echo MAKEFLAGS=$(MAKEFLAGS)
+          a:
+          	@echo target-a
+          b:
+          	@echo target-b
+          EOF
+
+          OUT=$(cd "$tmp" && n=$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-2}") && "$MAKE_BIN" -j$((n > 1 ? n - 1 : 1)) all)
+          echo "$OUT"
+          echo "$OUT" | grep -q "target-a"
+          echo "$OUT" | grep -q "target-b"
+          if [ "$EXPECTED" -gt 1 ]; then
+            echo "$OUT" | grep -q -- "-j"
+          fi
