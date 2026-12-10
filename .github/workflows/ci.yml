@@ -210,12 +210,12 @@ jobs:
           python -c "import os; print(max(1, os.cpu_count() - 1))" > "%TMPDIR%\expected.txt"
           set /p EXPECTED=<"%TMPDIR%\expected.txt"
 
-          cmd /v:on /c "set /a J=%NUMBER_OF_PROCESSORS%-1 >nul & (if !J! LSS 1 set J=1) & echo !J!" > "%TMPDIR%\actual.txt"
+          >"%TMPDIR%\actual.txt" cmd /v:on /c "set /a J=%NUMBER_OF_PROCESSORS%-1 >nul & (if !J! LSS 1 set J=1) & echo !J!"
           set /p ACTUAL=<"%TMPDIR%\actual.txt"
           echo Windows CMD: N=%NUMBER_OF_PROCESSORS% EXPECTED=%EXPECTED% ACTUAL=%ACTUAL%
           if not "%ACTUAL%"=="%EXPECTED%" (rmdir /s /q "%TMPDIR%" & exit /b 1)
 
-          cmd /v:on /c "set /a J=1-1 >nul & (if !J! LSS 1 set J=1) & echo !J!" > "%TMPDIR%\clamped.txt"
+          >"%TMPDIR%\clamped.txt" cmd /v:on /c "set /a J=1-1 >nul & (if !J! LSS 1 set J=1) & echo !J!"
           set /p CLAMPED=<"%TMPDIR%\clamped.txt"
           echo Windows CMD 1-CPU clamp: %CLAMPED%
           if not "%CLAMPED%"=="1" (rmdir /s /q "%TMPDIR%" & exit /b 1)
