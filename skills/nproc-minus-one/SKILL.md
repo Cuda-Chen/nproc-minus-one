@@ -56,7 +56,7 @@ Replace `make` with `gmake` or `mingw32-make` when invoking those binaries.
 - **Detect `N`:** `[Environment]::ProcessorCount`
 - **Inline:**
   ```powershell
-  $j = [Math]::Max(1, [Environment]::ProcessorCount - 1); make -j$j <targets>
+  $j = [Math]::Max(1, [Environment]::ProcessorCount - 1); make "-j$j" <targets>
   ```
 
 ### Windows — CMD (`cmd.exe`)

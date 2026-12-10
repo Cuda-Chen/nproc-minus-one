@@ -18,7 +18,7 @@ Zero helper scripts or external runtimes—uses OS-native commands directly:
 | :--- | :--- |
 | **Linux** (`sh` / `bash` / `zsh`, GNU & BusyBox) | `n=$(nproc); make -j$((n > 1 ? n - 1 : 1)) <targets>` |
 | **macOS** (`zsh` / `bash` / `sh`) | `n=$(sysctl -n hw.ncpu); make -j$((n > 1 ? n - 1 : 1)) <targets>` |
-| **Windows — PowerShell** (`pwsh` / WinPS 5.1) | `$j = [Math]::Max(1, [Environment]::ProcessorCount - 1); make -j$j <targets>` |
+| **Windows — PowerShell** (`pwsh` / WinPS 5.1) | `$j = [Math]::Max(1, [Environment]::ProcessorCount - 1); make "-j$j" <targets>` |
 | **Windows — CMD** (`cmd.exe`) | `cmd /v:on /c "set /a J=%NUMBER_OF_PROCESSORS%-1 >nul & (if !J! LSS 1 set J=1) & make -j!J! <targets>"` |
 | **Windows — Git Bash / MSYS2 / Cygwin / WSL** | `n=$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-2}"); make -j$((n > 1 ? n - 1 : 1)) <targets>` |
 

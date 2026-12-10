@@ -22,7 +22,7 @@ jobs:
   validate-skill:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Validate SKILL.md structure and frontmatter
         run: |
           python3 - <<'PY'
@@ -185,7 +185,7 @@ jobs:
             Push-Location $tmp
             try {
               $j = [Math]::Max(1, [Environment]::ProcessorCount - 1)
-              $out = (& $env:MAKE_BIN -j$j all 2>&1 | Out-String)
+              $out = (& $env:MAKE_BIN "-j$j" all 2>&1 | Out-String)
               if ($LASTEXITCODE -ne 0) { throw "Make failed ($LASTEXITCODE): $out" }
             } finally {
               Pop-Location
