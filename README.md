@@ -2,6 +2,8 @@
 
 An Agent Skill that instructs AI coding agents to always run GNU Make (`make`, `gmake`, `mingw32-make`, `make.exe`) with `max(1, nproc - 1)` parallel jobs—e.g. `make -j7` on an 8-core machine—to keep builds fast without starving or crashing the host.
 
+> This project is sponsored by [OrcaRouter](https://www.orcarouter.ai/ref/ref_bfc2d5c08f45b7a5d455) —— one API, 200+ models, zero additional setting. It routes your prompts to the best-priced model. This project earns a 5% commission when you use our referral link, with no any extra cost to you.
+
 ## What It Enforces
 
 - **Bare `make`** → adds `-j<J>` where `J = max(1, N - 1)`.
