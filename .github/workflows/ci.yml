@@ -23,10 +23,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Validate SKILL.md structure and frontmatter
+      - name: Validate SKILL.md structure, frontmatter, and platform references
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
           import yaml
 
           skill_dir = Path("skills/nproc-minus-one")
@@ -48,10 +49,38 @@ jobs:
           assert len(desc) <= 1024, f"description too long ({len(desc)} > 1024)"
 
           body = parts[1]
-          for required in ("nproc", "sysctl -n hw.ncpu", "ProcessorCount", "NUMBER_OF_PROCESSORS", "/MP", "-MP"):
-              assert required in body, f"Missing expected OS snippet: {required}"
+          refs_dir = skill_dir / "references"
+          assert refs_dir.is_dir(), f"Missing {refs_dir}"
 
-          print(f"OK: {skill_md} (name={meta['name']}, description={len(desc)} chars)")
+          expected_refs = {
+              "references/linux.md": ("nproc", "getconf _NPROCESSORS_ONLN", "make -j"),
+              "references/macos.md": ("sysctl -n hw.ncpu", "make -j"),
+              "references/windows.md": ("ProcessorCount", "NUMBER_OF_PROCESSORS", "/MP", "-MP", "D9030", "C2813"),
+          }
+
+          linked_refs = set(re.findall(r"\((references/[^)\s]+)\)", body))
+          assert linked_refs == set(expected_refs), (
+              f"SKILL.md reference links {sorted(linked_refs)} != {sorted(expected_refs)}"
+          )
+
+          actual_ref_files = {
+              f"references/{p.name}" for p in refs_dir.glob("*.md") if p.is_file()
+          }
+          assert actual_ref_files == set(expected_refs), (
+              f"Reference files {sorted(actual_ref_files)} != {sorted(expected_refs)}"
+          )
+
+          for forbidden in ("sysctl -n hw.ncpu", "ProcessorCount", "NUMBER_OF_PROCESSORS", "getconf _NPROCESSORS_ONLN", "D9030", "C2813"):
+              assert forbidden not in body, f"Platform-specific snippet should be in references/, not SKILL.md: {forbidden}"
+
+          for rel_path, snippets in expected_refs.items():
+              ref_file = skill_dir / rel_path
+              assert ref_file.is_file(), f"Missing {ref_file}"
+              ref_text = ref_file.read_text(encoding="utf-8")
+              for required in snippets:
+                  assert required in ref_text, f"Missing expected snippet {required!r} in {ref_file}"
+
+          print(f"OK: {skill_md} + {len(expected_refs)} references (name={meta['name']}, description={len(desc)} chars)")
           PY
 
   verify-linux:

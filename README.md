@@ -14,7 +14,7 @@ An Agent Skill that instructs AI coding agents to run GNU Make (`make`, `gmake`,
 
 ## Supported Platforms
 
-Zero helper scripts or external runtimes—uses OS-native commands directly:
+Zero helper scripts or external runtimes—uses OS-native commands directly. The skill uses progressive disclosure: `SKILL.md` keeps shared rules minimal and routes agents to read only the single matching `references/<os>.md` (`linux.md`, `macos.md`, or `windows.md`) for the active platform.
 
 ### GNU Make
 
@@ -71,4 +71,4 @@ In an active Antigravity CLI session, run `/skills reload` (or start a new sessi
 
 ## CI Verification
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) validates `SKILL.md` frontmatter and executes the documented job-count, 1-CPU clamp, GNU Make, and MSVC `cl.exe` commands on `ubuntu-latest`, `macos-latest`, and `windows-latest` (PowerShell, CMD, and Git Bash). Use **Run workflow** (`workflow_dispatch`) to target `all`, `linux`, `macos`, or `windows`.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) validates `SKILL.md` frontmatter, `references/*.md` links and platform scoping, and executes the documented job-count, 1-CPU clamp, GNU Make, and MSVC `cl.exe` commands on `ubuntu-latest`, `macos-latest`, and `windows-latest` (PowerShell, CMD, and Git Bash). Use **Run workflow** (`workflow_dispatch`) to target `all`, `linux`, `macos`, or `windows`.
