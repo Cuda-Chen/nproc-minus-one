@@ -48,7 +48,7 @@ jobs:
           assert len(desc) <= 1024, f"description too long ({len(desc)} > 1024)"
 
           body = parts[1]
-          for required in ("nproc", "sysctl -n hw.ncpu", "ProcessorCount", "NUMBER_OF_PROCESSORS"):
+          for required in ("nproc", "sysctl -n hw.ncpu", "ProcessorCount", "NUMBER_OF_PROCESSORS", "/MP", "-MP"):
               assert required in body, f"Missing expected OS snippet: {required}"
 
           print(f"OK: {skill_md} (name={meta['name']}, description={len(desc)} chars)")
@@ -164,6 +164,57 @@ jobs:
           "MAKE_BIN=$makeBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           & $makeBin --version
 
+      - name: Locate and initialize MSVC (cl.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (-not (Test-Path $vswhere)) { throw "vswhere.exe not found at $vswhere" }
+          $vsPath = ([string](& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)).Trim()
+          if (-not $vsPath) { throw "Visual Studio C++ toolchain not found" }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+          if (-not (Test-Path $vcvars)) { throw "vcvars64.bat not found at $vcvars" }
+
+          $before = @{}
+          foreach ($entry in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
+            $before[$entry.Key.ToUpperInvariant()] = [string]$entry.Value
+          }
+          $oldPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($p in ($before['PATH'] -split ';')) {
+            if ($p) { [void]$oldPaths.Add($p.TrimEnd('\')) }
+          }
+
+          $tmpBat = Join-Path ([System.IO.Path]::GetTempPath()) ("vcvars-" + [System.Guid]::NewGuid().ToString("N") + ".cmd")
+          try {
+            [System.IO.File]::WriteAllText($tmpBat, "@echo off`r`ncall `"$vcvars`" >nul 2>&1 || exit /b 1`r`nset`r`n")
+            $lines = & cmd /d /c $tmpBat
+            if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed ($LASTEXITCODE)" }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $tmpBat
+          }
+
+          $newPaths = [System.Collections.Generic.List[string]]::new()
+          foreach ($line in $lines) {
+            $idx = $line.IndexOf('=')
+            if ($idx -le 0) { continue }
+            $name = $line.Substring(0, $idx)
+            $val = $line.Substring($idx + 1)
+            $upper = $name.ToUpperInvariant()
+            if ($upper -eq 'PATH') {
+              foreach ($p in ($val -split ';')) {
+                if ($p -and -not $oldPaths.Contains($p.TrimEnd('\'))) {
+                  $newPaths.Add($p)
+                }
+              }
+            } elseif ($upper -ne 'PROMPT' -and $before[$upper] -ne $val -and $val -notmatch '[\r\n]') {
+              "$name=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
+          if ($newPaths.Count -eq 0) { throw "No MSVC PATH entries discovered from vcvars64.bat" }
+          $newPaths | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:PATH = ($newPaths -join ';') + ';' + $env:PATH
+          Write-Host "MSVC cl.exe: $((Get-Command cl.exe).Source)"
+
       - name: Verify PowerShell job calculation, 1-CPU clamp, and make execution
         shell: pwsh
         run: |
@@ -196,6 +247,40 @@ jobs:
             }
             if ($expected -gt 1 -and $out -notmatch "-j") {
               throw "Expected -j in MAKEFLAGS output"
+            }
+          } finally {
+            Remove-Item -Recurse -Force $tmp
+          }
+
+      - name: Verify PowerShell cl.exe execution and 1-CPU clamp
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("nproc-cl-pwsh-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          try {
+            [System.IO.File]::WriteAllText((Join-Path $tmp "a.c"), "int a(void) { return 1; }`n")
+            [System.IO.File]::WriteAllText((Join-Path $tmp "b.c"), "int b(void) { return 2; }`n")
+            Push-Location $tmp
+            try {
+              $j = [Math]::Max(1, [Environment]::ProcessorCount - 1)
+              $out = (cl "/MP$j" /nologo /c a.c b.c 2>&1 | Out-String)
+              if ($LASTEXITCODE -ne 0) { throw "cl failed ($LASTEXITCODE): $out" }
+              Write-Host $out
+              if ($out -notmatch "a\.c" -or $out -notmatch "b\.c") { throw "Missing expected cl output: $out" }
+              if ($out -match "\bD[89]0\d\d\b") { throw "Unexpected cl command-line warning/error: $out" }
+              if (-not (Test-Path "a.obj") -or -not (Test-Path "b.obj")) { throw "Missing expected .obj outputs" }
+
+              Remove-Item -Force a.obj, b.obj
+              $j1 = [Math]::Max(1, 1 - 1)
+              $out1 = (cl "/MP$j1" /nologo /c a.c b.c 2>&1 | Out-String)
+              if ($LASTEXITCODE -ne 0) { throw "cl 1-CPU clamp failed ($LASTEXITCODE): $out1" }
+              Write-Host $out1
+              if ($out1 -notmatch "a\.c" -or $out1 -notmatch "b\.c") { throw "Missing expected cl 1-CPU output: $out1" }
+              if ($out1 -match "\bD[89]0\d\d\b") { throw "Unexpected cl 1-CPU warning/error: $out1" }
+              if (-not (Test-Path "a.obj") -or -not (Test-Path "b.obj")) { throw "Missing expected 1-CPU .obj outputs" }
+            } finally {
+              Pop-Location
             }
           } finally {
             Remove-Item -Recurse -Force $tmp
@@ -238,6 +323,40 @@ jobs:
           if not "%RC_B%"=="0" exit /b 1
           if not "%RC_J%"=="0" exit /b 1
 
+      - name: Verify CMD cl.exe execution and 1-CPU clamp
+        shell: cmd
+        run: |
+          set TMPDIR=%TEMP%\nproc-cl-cmd-%RANDOM%
+          mkdir "%TMPDIR%"
+          python -c "import os, pathlib; d = pathlib.Path(os.environ['TMPDIR']); (d / 'a.c').write_text('int a(void) { return 1; }\n', encoding='utf-8'); (d / 'b.c').write_text('int b(void) { return 2; }\n', encoding='utf-8')"
+          pushd "%TMPDIR%"
+
+          set RC_OK=0
+          cmd /v:on /c "set /a J=%NUMBER_OF_PROCESSORS%-1 >nul & (if !J! LSS 1 set J=1) & cl /MP!J! /nologo /c a.c b.c" > out.txt 2>&1
+          set CL_RC=%ERRORLEVEL%
+          type out.txt
+          if not "%CL_RC%"=="0" set RC_OK=1
+          findstr /c:"a.c" out.txt >nul || set RC_OK=1
+          findstr /c:"b.c" out.txt >nul || set RC_OK=1
+          findstr /r "\<D[89]0[0-9][0-9]\>" out.txt >nul && set RC_OK=1
+          if not exist a.obj set RC_OK=1
+          if not exist b.obj set RC_OK=1
+
+          del /f /q a.obj b.obj 2>nul
+          cmd /v:on /c "set /a J=1-1 >nul & (if !J! LSS 1 set J=1) & cl /MP!J! /nologo /c a.c b.c" > out1.txt 2>&1
+          set CL1_RC=%ERRORLEVEL%
+          type out1.txt
+          if not "%CL1_RC%"=="0" set RC_OK=1
+          findstr /c:"a.c" out1.txt >nul || set RC_OK=1
+          findstr /c:"b.c" out1.txt >nul || set RC_OK=1
+          findstr /r "\<D[89]0[0-9][0-9]\>" out1.txt >nul && set RC_OK=1
+          if not exist a.obj set RC_OK=1
+          if not exist b.obj set RC_OK=1
+
+          popd
+          rmdir /s /q "%TMPDIR%"
+          exit /b %RC_OK%
+
       - name: Verify Git Bash job calculation, 1-CPU clamp, and make execution
         shell: bash
         run: |
@@ -272,3 +391,35 @@ jobs:
           if [ "$EXPECTED" -gt 1 ]; then
             echo "$OUT" | grep -q -- "-j"
           fi
+
+      - name: Verify Git Bash cl.exe execution and 1-CPU clamp
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          printf 'int a(void) { return 1; }\n' > "$tmp/a.c"
+          printf 'int b(void) { return 2; }\n' > "$tmp/b.c"
+
+          OUT=$(cd "$tmp" && n=$(nproc 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-2}") && cl -MP$((n > 1 ? n - 1 : 1)) -nologo -c a.c b.c 2>&1)
+          echo "$OUT"
+          echo "$OUT" | grep -Fq "a.c"
+          echo "$OUT" | grep -Fq "b.c"
+          if echo "$OUT" | grep -Eq '\bD[89]0[0-9]{2}\b'; then
+            echo "Unexpected cl command-line warning/error" >&2
+            exit 1
+          fi
+          test -f "$tmp/a.obj"
+          test -f "$tmp/b.obj"
+
+          rm -f "$tmp/a.obj" "$tmp/b.obj"
+          OUT1=$(cd "$tmp" && n=1 && cl -MP$((n > 1 ? n - 1 : 1)) -nologo -c a.c b.c 2>&1)
+          echo "$OUT1"
+          echo "$OUT1" | grep -Fq "a.c"
+          echo "$OUT1" | grep -Fq "b.c"
+          if echo "$OUT1" | grep -Eq '\bD[89]0[0-9]{2}\b'; then
+            echo "Unexpected cl 1-CPU warning/error" >&2
+            exit 1
+          fi
+          test -f "$tmp/a.obj"
+          test -f "$tmp/b.obj"
