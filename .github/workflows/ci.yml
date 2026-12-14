@@ -122,7 +122,7 @@ jobs:
           test "$CLAMPED" -eq 1
 
       - name: Verify zsh inline make execution
-        shell: zsh
+        shell: zsh -e {0}
         run: |
           set -euo pipefail
           tmp=$(mktemp -d)
